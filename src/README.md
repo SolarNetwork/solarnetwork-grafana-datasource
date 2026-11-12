@@ -22,6 +22,28 @@ Then you can configure queries using the data source, filling in the node IDs, s
 
 <img alt="SolarNetwork query configuration" src="img/sn-grafana-datasource-query@2x.png" width="1128">
 
+## Data source settings
+
+The following settings are available on the data source:
+
+| Setting | Description                                                              |
+| :------ | :----------------------------------------------------------------------- |
+| Token   | The SolarNetwork security token ID.                                      |
+| Secret  | The SolarNetwork security token secret.                                  |
+| Host    | The URL of the SolarNetwork API host. Requests are signed for this host. |
+| Proxy   | A URL to send requests to instead of the host, or **No proxy** for none. |
+| MQTT    | The SolarFlux URL, used for streaming queries.                           |
+
+The **Host** and **Proxy** URLs can use `https://` or `http://`. A value without a scheme uses
+`https://`. Any path in the **Proxy** URL is added in front of the path of each request, for example
+`https://query.solarnetwork.net/1m`. Any path in the **Host** URL is ignored.
+
+The **Proxy** setting offers the SolarNetwork caching proxies, and any other URL can be typed in. Choose
+**No proxy** to send requests to the **Host** URL.
+
+A data source saved without a **Proxy** setting, such as a provisioned one with no `proxy` in its
+`jsonData`, uses the SolarNetwork 10 minute caching proxy. Provision `proxy: ''` for no proxy.
+
 ## Query settings
 
 The following settings are available on SolarNetwork queries:

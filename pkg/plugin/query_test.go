@@ -46,7 +46,10 @@ func TestStreamDatum(t *testing.T) {
 	defer server.Close()
 
 	u, _ := url.Parse(server.URL)
-	client := NewClient(u.Host, u.Host, nil, nil, server.Client())
+	client, err := NewClient(u.Host, u.Host, nil, nil, server.Client())
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 
 	params := url.Values{}
 	params.Set("nodeId", "1")
@@ -88,7 +91,10 @@ func TestStreamReading(t *testing.T) {
 	defer server.Close()
 
 	u, _ := url.Parse(server.URL)
-	client := NewClient(u.Host, u.Host, nil, nil, server.Client())
+	client, err := NewClient(u.Host, u.Host, nil, nil, server.Client())
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 
 	params := url.Values{}
 	params.Set("readingType", "Difference")

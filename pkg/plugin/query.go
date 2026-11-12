@@ -56,7 +56,11 @@ func (d *Datasource) GetQueryClient(ctx backend.PluginContext) (*Client, error) 
 		return nil, fmt.Errorf("API secret not configured")
 	}
 
-	return NewClient(host, proxy, &Credentials{Token: token, Secret: secret}, nil, nil), nil
+	client, err := NewClient(host, proxy, &Credentials{Token: token, Secret: secret}, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("configure client: %w", err)
+	}
+	return client, nil
 }
 
 // QueryData handles queries sent from Grafana
@@ -88,24 +92,18 @@ func extractSettings(settings *backend.DataSourceInstanceSettings) (token, host,
 		host = h
 	}
 	if p, ok := jsonData["proxy"].(string); ok {
+		// an empty proxy setting means no proxy
 		proxy = p
+	} else {
+		// no proxy setting has been saved, so use the default the config editor shows
+		proxy = DefaultProxy
 	}
 	if m, ok := jsonData["mqtt"].(string); ok {
 		mqtt = m
 	}
 
-	// Extract just the hostname if a full URL was provided
-	if host != "" && strings.HasPrefix(host, "http") {
-		if u, err := url.Parse(host); err == nil {
-			host = u.Host
-		}
-	}
-	if proxy != "" && strings.HasPrefix(proxy, "http") {
-		if u, err := url.Parse(proxy); err == nil {
-			proxy = u.Host
-		}
-	}
-
+	// The host and proxy are returned as configured, so NewClient can use the
+	// scheme of each and the path prefix of the proxy.
 	return token, host, proxy, mqtt, nil
 }
 

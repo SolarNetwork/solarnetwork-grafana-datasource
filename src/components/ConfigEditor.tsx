@@ -16,9 +16,13 @@ import {
 
 interface Props extends DataSourcePluginOptionsEditorProps<SolarNetworkDataSourceOptions, SolarNetworkSecureJsonData> { }
 
+/** The proxy option value for no proxy, which is saved as an empty proxy setting. */
+const NO_PROXY = 'none';
+
 const ProxyUrls: Array<{ value: string, label: string }> = [
   { value: 'https://query.solarnetwork.net/1m', label: '1m cache' },
   { value: DEFAULT_PROXY_URL, label: '10m cache' },
+  { value: NO_PROXY, label: 'No proxy' },
 ];
 
 export function ConfigEditor(props: Props) {
@@ -61,7 +65,9 @@ export function ConfigEditor(props: Props) {
   };
 
   const onProxyUrlChange = (option: ComboboxOption<string>) => {
-    onOptionsChange({ ...options, jsonData: { ...jsonData, proxy: option.value } });
+    // an empty proxy setting means requests are sent to the host
+    const proxy = option.value === NO_PROXY ? '' : option.value;
+    onOptionsChange({ ...options, jsonData: { ...jsonData, proxy } });
   };
 
   const onHostChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -107,7 +113,12 @@ export function ConfigEditor(props: Props) {
           onChange={onSecretChange}
         />
       </InlineField>
-      <InlineField label="Host" labelWidth={14} interactive tooltip={'SolarNetwork API host'}>
+      <InlineField
+        label="Host"
+        labelWidth={14}
+        interactive
+        tooltip={'SolarNetwork API host URL. Use http:// for a host without TLS, such as a SolarNode.'}
+      >
         <Input
           id="config-editor-host"
           onChange={onHostChange}
@@ -116,11 +127,19 @@ export function ConfigEditor(props: Props) {
           width={40}
         />
       </InlineField>
-      <InlineField label="Proxy" labelWidth={14} interactive tooltip={'Caching proxy URL'}>
+      <InlineField
+        label="Proxy"
+        labelWidth={14}
+        interactive
+        tooltip={
+          'URL to send requests to instead of the host, such as a caching proxy. Can include a path prefix. ' +
+          'Choose "No proxy" to send requests to the host.'
+        }
+      >
         <Combobox
           id="config-editor-proxy"
           options={ProxyUrls}
-          value={jsonData.proxy || DEFAULT_PROXY_URL}
+          value={jsonData.proxy === '' ? NO_PROXY : jsonData.proxy || DEFAULT_PROXY_URL}
           width={40}
           onChange={onProxyUrlChange}
           createCustomValue
