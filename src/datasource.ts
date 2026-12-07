@@ -1,120 +1,81 @@
 import {
   CoreApp,
-  createDataFrame,
-  DataFrame,
-  DataFrameDTO,
   DataQueryRequest,
   DataQueryResponse,
   DataSourceInstanceSettings,
-  FieldType,
+  LiveChannelScope,
+  MetricFindValue,
+  ScopedVars,
   TestDataSourceResponse,
+  TimeRange,
 } from '@grafana/data';
-import { BackendSrvRequest, DataSourceWithBackend, getBackendSrv } from '@grafana/runtime';
+import {
+  DataSourceWithBackend,
+  getGrafanaLiveSrv,
+  getTemplateSrv,
+} from '@grafana/runtime';
 
 import {
-  DEFAULT_PROXY_URL,
   DEFAULT_QUERY,
-  SigningKeyInfo,
   SolarNetworkDataSourceOptions,
-  SolarNetworkExtendedAggregationNames,
-  SolarNetworkExtendedCombiningTypeNames,
   SolarNetworkQuery,
-  SolarNetworkQueryType,
+  SolarNetworkVariableQuery,
 } from './types';
+import { VariableSupport } from './variableSupport';
 
 import CryptoJS from 'crypto-js';
 
-import {
-  Aggregation,
-  AggregationNames,
-  Aggregations,
-  CombiningType,
-  Datum,
-  DatumFilter,
-  DatumReadingType,
-  DatumReadingTypeNames,
-} from 'solarnetwork-api-core/lib/domain';
-import {
-  AuthorizationV2Builder,
-  Environment,
-  HostConfig,
-  HttpHeaders,
-  HttpMethod,
-  SolarQueryApi,
-} from 'solarnetwork-api-core/lib/net';
-import { DatumLoader } from 'solarnetwork-api-core/lib/tool';
-
-import { flatten } from 'lodash';
-
-const minuteMilliseconds = 60 * 1000;
-const dayMilliseconds = 24 * 60 * minuteMilliseconds;
-
-function sameUTCDate(d1: Date, d2: Date): boolean {
-  return d1.toISOString().substring(0, 10) === d2.toISOString().substring(0, 10);
-}
-
-function parseDatumResponse(filter: DatumFilter, target: SolarNetworkQuery, results: Datum[]): DataFrame[] {
-  const series: Map<string, DataFrameDTO> = new Map<string, DataFrameDTO>();
-  results.forEach((datum) => {
-    const seriesName = target.nodeIds.length > 1 ? datum.nodeId + ' ' + datum.sourceId : datum.sourceId;
-    if (!series.has(seriesName)) {
-      const frame: DataFrameDTO = {
-        refId: target.refId,
-        name: datum.sourceId,
-        fields: [{ name: 'Time', values: [], type: FieldType.time }],
-      };
-      target.metrics.forEach((metric) => {
-        frame.fields.push({
-          name: metric,
-          values: [],
-          type: FieldType.number,
-        });
-      });
-      series.set(seriesName, frame);
-    }
-    const s = series.get(seriesName);
-    if (s) {
-      s.fields.forEach((field) => {
-        if (field.name === 'Time') {
-          field.values!.push(Date.parse(datum.created));
-        } else {
-          field.values!.push(datum[field.name]);
-        }
-      });
-    }
-  });
-  return [...series.entries()].map(([_source, frame]) => {
-    return createDataFrame(frame);
-  });
-}
+import { merge, Observable } from 'rxjs';
 
 export class DataSource extends DataSourceWithBackend<SolarNetworkQuery, SolarNetworkDataSourceOptions> {
-  private token: string;
-  private signingKey: Promise<SigningKeyInfo>;
-  private api: SolarQueryApi;
-
   constructor(instanceSettings: DataSourceInstanceSettings<SolarNetworkDataSourceOptions>) {
     super(instanceSettings);
-
-    const settingsData = instanceSettings.jsonData || ({} as SolarNetworkDataSourceOptions);
-    this.token = settingsData.token;
-
-    this.api = this.createQueryApi(settingsData.host, settingsData.proxy);
-    this.signingKey = this.getSigningKey();
+    this.variables = new VariableSupport(this);
   }
 
   getDefaultQuery(_: CoreApp): Partial<SolarNetworkQuery> {
     return DEFAULT_QUERY;
   }
 
-  /* TODO
   applyTemplateVariables(query: SolarNetworkQuery, scopedVars: ScopedVars) {
     return {
       ...query,
-      queryText: getTemplateSrv().replace(query.queryText, scopedVars),
+      nodeIds: resolveValues(query.nodeIds, scopedVars, (v) => (typeof v === "string" ? Number(v) : v)),
+      sourceIds: resolveValues(query.sourceIds, scopedVars),
+      metrics: resolveValues(query.metrics, scopedVars),
     };
   }
-  */
+
+  async metricFindQuery(
+    variableQuery: SolarNetworkVariableQuery | string,
+    options?: {
+      scopedVars?: ScopedVars,
+      range?: TimeRange,
+    },
+  ): Promise<MetricFindValue[]> {
+    if (typeof variableQuery === 'string') {
+      return [];
+    }
+
+    const scopedVars = options?.scopedVars;
+
+    const nodeIds = resolveValues(variableQuery.nodeIds, scopedVars, (v) => (typeof v === "string" ? Number(v) : v ));
+    const sourceIds = resolveValues(variableQuery.sourceIds, scopedVars);
+
+    switch (variableQuery.kind) {
+        case 'nodes':
+            const nodes = await this.getNodeList();
+            return nodes.map((n) => ({ text: String(n), value: n }));
+
+        case 'sources':
+            const sources = await this.getSourceList(nodeIds);
+            return sources.map((s) => ({ text: s }));
+
+        case 'metrics':
+            const metrics = await this.getMetricList(nodeIds, sourceIds);
+            return metrics.map((m) => ({ text: m }));
+    }
+  }
 
   async testDatasource(): Promise<TestDataSourceResponse> {
     return this.getNodeList()
@@ -131,13 +92,37 @@ export class DataSource extends DataSourceWithBackend<SolarNetworkQuery, SolarNe
     return !!query.nodeIds?.length || !!query.sourceIds?.length || !!query.metrics?.length;
   }
 
-  private async getSigningKey(): Promise<SigningKeyInfo> {
-    return this.getResource('sk').then((result: any) => {
-      return {
-        key: CryptoJS.enc.Hex.parse(result.key),
-        date: new Date(result.date),
-      };
-    });
+  query(request: DataQueryRequest<SolarNetworkQuery>): Observable<DataQueryResponse> {
+    const normalQueries = request.targets.filter(q => !q.useStreaming);
+    const streamingQueries = request.targets.filter(q => q.useStreaming);
+
+    const observables: Array<Observable<DataQueryResponse>> = [];
+
+    if (normalQueries.length > 0) {
+      observables.push(
+        super.query({
+          ...request,
+          targets: normalQueries,
+        })
+      );
+    }
+
+    for (const query of streamingQueries) {
+      // path has symbol and length constraints, so make a hash for it
+      const pathHash = CryptoJS.SHA1(`${query.queryType}-${query.sourceIds.join(",")}-${query.nodeIds.join(",")}-${query.metrics.join(",")}-${query.aggregation}`);
+      observables.push(
+        getGrafanaLiveSrv().getDataStream({
+          addr: {
+            scope: LiveChannelScope.DataSource,
+            namespace: this.uid, // this gets renamed to stream in future versions
+            path: `sn/${query.refId}-${pathHash}`,
+            data: query,
+          },
+        })
+      );
+    }
+
+    return merge(...observables);
   }
 
   /**
@@ -146,232 +131,73 @@ export class DataSource extends DataSourceWithBackend<SolarNetworkQuery, SolarNe
    * @returns the available node IDs
    */
   async getNodeList(): Promise<number[]> {
-    return this.doRequest(this.api.listAllNodeIdsUrl()).then((result: any) => {
-      let nodeList: number[] = [];
-      result.data.data.forEach((node: number) => {
-        nodeList.push(node);
-      });
-      return nodeList;
-    });
+    return this.getResource<number[]>("nodes");
   }
 
-  private createQueryApi(host: string | undefined, proxy: string | undefined): SolarQueryApi {
-    const config: Partial<HostConfig> = {};
-
-    if (host) {
-      const a = document.createElement('a');
-      a.href = host;
-      config.host = a.hostname;
-      config.protocol = a.protocol.substring(0, a.protocol.length - 1);
-      config.hostname = a.hostname;
-      if (a.port) {
-        config.port = Number(a.port);
-      }
-    }
-    if (proxy) {
-      config.proxyUrlPrefix = proxy;
-    } else {
-      config.proxyUrlPrefix = DEFAULT_PROXY_URL;
-    }
-
-    return new SolarQueryApi(new Environment(config));
-  }
-
-  private authV2Builder(url?: string): AuthorizationV2Builder {
-    const authBuilder = new AuthorizationV2Builder(this.token, this.api.environment);
-    if (url) {
-      authBuilder.url(url, true);
-    }
-    return authBuilder.method(HttpMethod.GET).snDate(true);
-  }
-
-  private async doRequest(url: string): Promise<any> {
-    const authBuilder = this.authV2Builder(url);
-    const me = this;
-    return await this.signingKey.then((signingKey) => {
-      if (!sameUTCDate(signingKey.date, new Date())) {
-        // Update signing key and re-call
-        me.signingKey = me.getSigningKey();
-        return me.doRequest(url);
-      }
-      const options: BackendSrvRequest = {
-        url: this.api.toRequestUrl(url),
-        headers: {
-          Accept: 'application/json',
-        },
-        method: HttpMethod.GET,
-      };
-      options.headers![HttpHeaders.X_SN_DATE] = authBuilder.requestDateHeaderValue;
-      options.headers![HttpHeaders.AUTHORIZATION] = authBuilder.buildWithKey(signingKey.key);
-      return getBackendSrv().datasourceRequest(options);
-    });
-  }
-
-  private tryQuery<T>(filter: DatumFilter, target: SolarNetworkQuery, callback: () => Promise<T>): Promise<T> {
-    const authBuilder = this.authV2Builder();
-    if (!filter.nodeId || !filter.sourceId || !authBuilder.tokenId || !target.metrics || !target.metrics.length) {
-      return Promise.reject('Node ID, source ID, metrics, or security token not configured.');
-    }
-    return callback();
-  }
-
-  private async listDatumRequest(filter: DatumFilter, target: SolarNetworkQuery): Promise<Datum[]> {
-    const me = this;
-    return await this.signingKey.then((signingKey) => {
-      if (!sameUTCDate(signingKey.date, new Date())) {
-        // Update signing key and re-call
-        me.signingKey = me.getSigningKey();
-        return me.listDatumRequest(filter, target);
-      }
-
-      return me.tryQuery(filter, target, () => {
-        const authBuilder = me.authV2Builder();
-        authBuilder.key(signingKey.key, signingKey.date);
-        const loader = new DatumLoader(this.api, filter, authBuilder);
-        return loader.fetch();
-      });
-    });
-  }
-
-  private async datumReadingRequest(
-    filter: DatumFilter,
-    readingType: DatumReadingType,
-    target: SolarNetworkQuery
-  ): Promise<Datum[]> {
-    const me = this;
-    return await this.signingKey.then((signingKey) => {
-      if (!sameUTCDate(signingKey.date, new Date())) {
-        // Update signing key and re-call
-        me.signingKey = me.getSigningKey();
-        return me.datumReadingRequest(filter, readingType, target);
-      }
-
-      return me.tryQuery(filter, target, () => {
-        const authBuilder = me.authV2Builder();
-        authBuilder.key(signingKey.key, signingKey.date);
-        const loader = new DatumLoader(this.api, filter, authBuilder).readings(true);
-        return loader.fetch();
-      });
-    });
-  }
-
-  private async fetchListDatumResult(filter: DatumFilter, target: SolarNetworkQuery): Promise<DataFrame[]> {
-    return this.listDatumRequest(filter, target).then((results) => parseDatumResponse(filter, target, results));
-  }
-
-  private async fetchDatumReadingResult(
-    filter: DatumFilter,
-    readingType: DatumReadingType,
-    target: SolarNetworkQuery
-  ): Promise<DataFrame[]> {
-    return this.datumReadingRequest(filter, readingType, target).then((results) =>
-      parseDatumResponse(filter, target, results)
-    );
-  }
-
-  private async listDatumQuery(
-    from: Date,
-    to: Date,
-    aggregation: Aggregation | undefined,
-    target: SolarNetworkQuery
-  ): Promise<DataFrame[]> {
-    let filter: DatumFilter = new DatumFilter({
-      nodeIds: target.nodeIds,
-      sourceIds: target.sourceIds,
-      startDate: from,
-      endDate: to,
-    });
-    if (aggregation) {
-      filter.aggregation = aggregation;
-    }
-    return this.fetchListDatumResult(filter, target);
-  }
-
-  private async listDatumCombiningQuery(
-    from: Date,
-    to: Date,
-    aggregation: Aggregation | undefined,
-    combiningType: CombiningType | undefined,
-    target: SolarNetworkQuery
-  ): Promise<DataFrame[]> {
-    if (!combiningType) {
+  /**
+   * Get a list of all source IDs for the given nodes
+   *
+   * @param {number[]} the nodeIds to get sources for
+   * @returns the available sources
+   */
+  async getSourceList(nodeIds: number[]): Promise<string[]> {
+    if (!nodeIds.length) {
       return [];
     }
-    const combiName: string = combiningType.name;
-    const filter: DatumFilter = new DatumFilter({
-      nodeIds: target.nodeIds,
-      sourceIds: target.sourceIds,
-      combiningType: combiningType,
-      sourceIdMaps: new Map<string, Set<string>>([[combiName, new Set<string>(target.sourceIds)]]),
-      startDate: from,
-      endDate: to,
+    return this.getResource<string[]>("sources", {
+        nodeIds: nodeIds,
     });
-    if (target.nodeIds.length > 1) {
-      filter.nodeIdMaps = new Map<number, Set<number>>([[-1, new Set<number>(target.nodeIds)]]);
-    }
-    if (aggregation) {
-      filter.aggregation = aggregation;
-    } else {
-      filter.aggregation = Aggregations.FiveMinute;
-    }
-    target.nodeIds = [-1];
-    target.sourceIds = ['Sum'];
-    return this.fetchListDatumResult(filter, target);
   }
 
-  private async datumReadingQuery(
-    from: Date | undefined,
-    to: Date,
-    aggregation: Aggregation | undefined,
-    target: SolarNetworkQuery
-  ): Promise<DataFrame[]> {
-    const filter: DatumFilter = new DatumFilter();
-    filter.nodeIds = target.nodeIds;
-    filter.sourceIds = target.sourceIds;
-    if (from) {
-      filter.startDate = from;
+  /**
+   * Get a list of all metrics for the given nodes and sources
+   *
+   * @param {number[]} the nodeIds to get metrics for
+   * @param {string[]} the nodeIds to get metrics for
+   * @returns the available sources
+   */
+  async getMetricList(nodeIds: number[], sourceIds: string[]): Promise<string[]> {
+    if (!nodeIds.length && !sourceIds.length) {
+      return [];
     }
-    filter.endDate = to;
-    if (aggregation) {
-      filter.aggregation = aggregation;
-    }
-    const readingType: DatumReadingType = DatumReadingType.valueOf(
-      target.datumReadingType || DatumReadingTypeNames.Difference
-    )!;
-    return this.fetchDatumReadingResult(filter, readingType, target);
+    return this.getResource<string[]>("metrics", {
+        nodeIds: nodeIds,
+        sourceIds: sourceIds,
+    });
   }
+}
 
-  async query(options: DataQueryRequest<SolarNetworkQuery>): Promise<DataQueryResponse> {
-    const { range } = options;
-    const from = range!.from.toDate();
-    const to = new Date(range!.to.valueOf() + minuteMilliseconds);
-    const dateDiff = (to.valueOf() - from.valueOf()) / dayMilliseconds;
+export function resolveValues<T = string>(
+  expressions: Array<string | T> | undefined,
+  scopedVars?: ScopedVars,
+  convert?: (value: string) => T,
+): T[] {
+  return expressions?.flatMap((expression) => {
+    if (typeof expression !== "string") {
+      return [expression];
+    }
 
-    const data = await Promise.all(
-      options.targets.map((target) => {
-        let aggregation: Aggregation | undefined = undefined;
-        if (!target.aggregation || target.aggregation === SolarNetworkExtendedAggregationNames.Auto) {
-          if (dateDiff > 366) {
-            aggregation = Aggregations.Month;
-          } else if (dateDiff > 30) {
-            aggregation = Aggregations.Day;
-          } else if (dateDiff > 7) {
-            aggregation = Aggregations.Hour;
-          }
-        } else if (target.aggregation !== AggregationNames.None) {
-          aggregation = Aggregation.valueOf(target.aggregation);
-        }
+    const values: string[] = [];
+    let replacementsFound = false;
 
-        if (target.queryType === SolarNetworkQueryType.Reading) {
-          return this.datumReadingQuery(from, to, aggregation, target);
-        } else if (!target.combiningType || target.combiningType === SolarNetworkExtendedCombiningTypeNames.None) {
-          return this.listDatumQuery(from, to, aggregation, target);
+    getTemplateSrv().replace(
+      expression,
+      scopedVars,
+      (value: string | string[]) => {
+        replacementsFound = true;
+        if (Array.isArray(value)) {
+          values.push(...value);
         } else {
-          let combiningType: CombiningType | undefined = CombiningType.valueOf(target.combiningType);
-          return this.listDatumCombiningQuery(from, to, aggregation, combiningType, target);
+          values.push(value);
         }
-      })
-    ).then(flatten);
-    return { data } as DataQueryResponse;
-  }
+        return "";
+      }
+    );
+
+    if (!replacementsFound) {
+      values.push(expression);
+    }
+
+    return convert ? values.map(convert) : values as T[];
+  }) ?? [];
 }

@@ -9,6 +9,9 @@ export const DEFAULT_HOST = 'https://data.solarnetwork.net';
 /** The default proxy URL (10m cache). */
 export const DEFAULT_PROXY_URL = 'https://query.solarnetwork.net';
 
+/** The default SolarFlux URL. */
+export const DEFAULT_MQTT = 'mqtts://fluxion.solarnetwork.net:8885';
+
 /**
  * The possible query types.
  */
@@ -48,7 +51,8 @@ export type SolarNetworkCombiningTypeNames = CombiningTypeNames | SolarNetworkEx
 
 export interface SolarNetworkQuery extends DataQuery {
   queryType: SolarNetworkQueryType;
-  nodeIds: number[];
+  useStreaming: boolean;
+  nodeIds: Array<number | string>;
   sourceIds: string[];
   metrics: string[];
   combiningType?: SolarNetworkCombiningTypeNames;
@@ -73,7 +77,17 @@ export interface SolarNetworkDataSourceOptions extends DataSourceJsonData {
   token: string;
   host: string;
   proxy?: string;
+  mqtt?: string;
 }
+
+/**
+ * DataSource default instance.
+ */
+export const DEFAULT_DATASOURCE: Partial<SolarNetworkDataSourceOptions> = {
+  host: DEFAULT_HOST,
+  proxy: DEFAULT_PROXY_URL,
+  mqtt: DEFAULT_MQTT,
+};
 
 /**
  * Value that is used in the backend, but never sent over HTTP to the frontend.
@@ -82,10 +96,9 @@ export interface SolarNetworkSecureJsonData {
   secret?: string;
 }
 
-/**
- * SolarNetwork API signing key.
- */
-export interface SigningKeyInfo {
-  key: CryptoJS.lib.WordArray;
-  date: Date;
+export type VariableQueryKind = 'nodes' | 'sources' | 'metrics'
+export interface SolarNetworkVariableQuery extends DataQuery {
+  kind: VariableQueryKind;
+  nodeIds?: Array<number | string>;
+  sourceIds?: string[];
 }

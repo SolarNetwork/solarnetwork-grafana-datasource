@@ -5,6 +5,8 @@
   "id": "solarnetwork-solarnetwork-datasource",
   "metrics": true,
   "backend": true,
+  "alerting": true,
+  "streaming": true,
   "executable": "gpx_solarnetwork_datasource",
   "info": {
     "description": "Visualize datum streams in SolarNetwork.",
@@ -41,7 +43,7 @@
     "updated": "%TODAY%"
   },
   "dependencies": {
-    "grafanaDependency": ">=10.4.0",
+    "grafanaDependency": ">=12.1.0",
     "plugins": []
   }
 }

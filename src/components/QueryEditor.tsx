@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useMemo } from "react";
+import { useOptions } from "./options"
 import {
   Combobox,
   ComboboxOption,
@@ -8,10 +9,11 @@ import {
   MultiCombobox,
   RadioButtonGroup,
   Stack,
-  TagsInput,
+  Switch,
 } from '@grafana/ui';
-import { SelectableValue, QueryEditorProps } from '@grafana/data';
-import { DataSource } from '../datasource';
+import { CoreApp, SelectableValue, QueryEditorProps } from '@grafana/data';
+import { getTemplateSrv } from '@grafana/runtime';
+import { DataSource, resolveValues } from '../datasource';
 import {
   SolarNetworkAggregationNames,
   SolarNetworkCombiningTypeNames,
@@ -58,7 +60,10 @@ DatumReadingType.enumValues().forEach(value => {
 });
 
 export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) {
+  const defaults = datasource.getDefaultQuery(CoreApp.PanelEditor);
+  query = { ...defaults, ...query };
   const { queryType,
+    useStreaming,
     nodeIds,
     sourceIds,
     metrics,
@@ -67,53 +72,34 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
     datumReadingType
   } = query;
 
-  const [nodeIdOptions, setNodeIdOptions] = useState<Array<{ label: string; value: number }>>([]);
-  const [loading, setLoading] = useState(false);
+  const variableOptions = getTemplateSrv().getVariables().map((variable) => ({ label: `$${variable.name}`, value: `$${variable.name}` }));
 
-  // asynchronously load node IDs
-  useEffect(() => {
-    let active = true;
+  const nIds = useMemo(() => resolveValues(nodeIds, undefined, (v) => typeof v === "string" ? Number(v) : v), [nodeIds]);
+  const sIds = useMemo(() => resolveValues(sourceIds), [sourceIds]);
+  const getNodeList = useCallback(() => datasource.getNodeList(), [datasource]);
+  const nodeIdOptions = useOptions(getNodeList);
+  const getSourceList = useCallback(() => datasource.getSourceList(nIds), [datasource, nIds]);
+  const sourceIdOptions = useOptions(getSourceList);
+  const getMetricList = useCallback(() => datasource.getMetricList(nIds, sIds), [datasource, nIds, sIds]);
+  const metricOptions = useOptions(getMetricList);
 
-    const loadNodeIds = async () => {
-      setLoading(true);
-      try {
-        const nodeIds = await datasource.getNodeList();
-        if (active) {
-          const options = nodeIds.map((nodeId: number) => ({
-            label: nodeId.toString(),
-            value: nodeId
-          }));
-          setNodeIdOptions(options);
-        }
-      } catch (error) {
-        console.error('Failed to load node IDs for token.', error);
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    };
-
-    loadNodeIds();
-
-    return () => {
-      active = false;
-    };
-  }, [datasource]);
-
-  const onNodeIdsChange = (option: Array<ComboboxOption<number>>) => {
-    const selectedNodeIds: number[] = option.filter((o) => !!o.value).map((o) => o.value!);
-    onChange({ ...query, nodeIds: selectedNodeIds });
+  const onUseStreamingChange = (value: boolean) => {
+    onChange({ ...query, useStreaming: value });
     onRunQuery();
   };
 
-  const onSourceIdsChangeTags = (tags: string[]) => {
-    onChange({ ...query, sourceIds: tags });
+  const onNodeIdsChange = (options: Array<ComboboxOption<number | string>>) => {
+    onChange({ ...query, nodeIds: options.map((option) => option.value) });
     onRunQuery();
   };
 
-  const onMetricsChangeTags = (tags: string[]) => {
-    onChange({ ...query, metrics: tags });
+  const onSourceIdsChange = (options: Array<ComboboxOption<string>>) => {
+    onChange({ ...query, sourceIds: options.map((option) => option.value) });
+    onRunQuery();
+  };
+
+  const onMetricsChange = (options: Array<ComboboxOption<string>>) => {
+    onChange({ ...query, metrics: options.map((option) => option.value) });
     onRunQuery();
   };
 
@@ -141,36 +127,48 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
     <Stack gap={5}>
       <FieldSet label="Query Data">
         <InlineFieldRow>
+          <InlineField label="Streaming" labelWidth={20}>
+            <Switch
+              value={useStreaming}
+              onChange={event => { onUseStreamingChange(event.currentTarget.checked); }} />
+          </InlineField>
+        </InlineFieldRow>
+        <InlineFieldRow>
           <InlineField label="Node IDs" labelWidth={20}>
             <MultiCombobox
               width={40}
-              options={nodeIdOptions}
+              options={[...variableOptions, ...nodeIdOptions.options]}
               value={nodeIds}
-              placeholder={loading ? 'Loading...' : ''}
               isClearable
-              loading={loading}
+              loading={nodeIdOptions.loading}
               onChange={onNodeIdsChange} />
           </InlineField>
         </InlineFieldRow>
         <InlineFieldRow>
           <InlineField label="Source IDs" labelWidth={20}>
-            <TagsInput
+            <MultiCombobox
               width={40}
-              placeholder='New source ID (enter key to add)'
-              tags={sourceIds}
-              onChange={onSourceIdsChangeTags}
-              autoColors={false}
+              options={[...variableOptions, ...sourceIdOptions.options]}
+              placeholder="New source ID (enter key to add)"
+              value={sourceIds}
+              isClearable
+              loading={sourceIdOptions.loading}
+              onChange={onSourceIdsChange}
+              createCustomValue
             />
           </InlineField>
         </InlineFieldRow>
         <InlineFieldRow>
           <InlineField label="Metrics" labelWidth={20}>
-            <TagsInput
+            <MultiCombobox
               width={40}
+              options={[...variableOptions, ...metricOptions.options]}
               placeholder='New metric (enter key to add)'
-              tags={metrics}
-              onChange={onMetricsChangeTags}
-              autoColors={false}
+              value={metrics}
+              isClearable
+              loading={metricOptions.loading}
+              onChange={onMetricsChange}
+              createCustomValue
             />
           </InlineField>
         </InlineFieldRow>
