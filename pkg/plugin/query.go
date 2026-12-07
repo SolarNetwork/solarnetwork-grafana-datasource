@@ -204,19 +204,25 @@ func buildQueryParams(query Query, timeRange backend.TimeRange) url.Values {
 	params.Set("startDate", timeRange.From.UTC().Format(time.RFC3339))
 	params.Set("endDate", timeRange.To.UTC().Format(time.RFC3339))
 
+	aggregation := ""
 	if query.Aggregation == "auto" {
 		dateDiff := int(timeRange.To.Sub(timeRange.From).Hours() / 24)
 		if dateDiff > 366 {
-			params.Set("aggregation", "Month")
+			aggregation = "Month"
 		} else if dateDiff > 62 {
-			params.Set("aggregation", "Day")
+			aggregation = "Day"
 		} else if dateDiff > 2 {
-			params.Set("aggregation", "Hour")
+			aggregation = "Hour"
 		}
 	} else if query.Aggregation != "" && query.Aggregation != "None" {
-		params.Set("aggregation", query.Aggregation)
-	} else if isCombining {
-		params.Set("aggregation", "FiveMinute")
+		aggregation = query.Aggregation
+	}
+	if aggregation == "" && isCombining {
+		// SolarQuery combines aggregate results only, and rejects a combining query without one
+		aggregation = "FifteenMinute"
+	}
+	if aggregation != "" {
+		params.Set("aggregation", aggregation)
 	}
 
 	if query.QueryType == QueryTypeReading && query.DatumReadingType != "" {

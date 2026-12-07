@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 )
 
 func TestStreamDatum(t *testing.T) {
@@ -114,6 +116,55 @@ func TestStreamReading(t *testing.T) {
 	rangeVal, ok := row[1].([]any)
 	if !ok || len(rangeVal) != 2 || !numericEq(rangeVal[0], 1650667326308) {
 		t.Fatalf("unexpected range payload: %#v", row[1])
+	}
+}
+
+func TestBuildQueryParamsAggregation(t *testing.T) {
+	end := time.Date(2026, 12, 7, 8, 39, 30, 0, time.UTC)
+	hours := func(n int) backend.TimeRange {
+		return backend.TimeRange{From: end.Add(-time.Duration(n) * time.Hour), To: end}
+	}
+
+	tests := []struct {
+		name          string
+		aggregation   string
+		combiningType string
+		timeRange     backend.TimeRange
+		expected      string
+	}{
+		{"auto short range raw", "auto", "", hours(6), ""},
+		{"auto short range not combining", "auto", "none", hours(6), ""},
+		{"auto short range combining", "auto", "Sum", hours(6), "FifteenMinute"},
+		{"auto longest minute range combining", "auto", "Sum", hours(71), "FifteenMinute"},
+		{"auto hour range combining", "auto", "Sum", hours(72), "Hour"},
+		{"auto day range combining", "auto", "Sum", hours(63 * 24), "Day"},
+		{"auto month range combining", "auto", "Sum", hours(367 * 24), "Month"},
+		{"none raw", "None", "", hours(6), ""},
+		{"none combining", "None", "Sum", hours(6), "FifteenMinute"},
+		{"empty combining", "", "Average", hours(6), "FifteenMinute"},
+		{"explicit combining", "FiveMinute", "Sum", hours(6), "FiveMinute"},
+		{"explicit raw", "Day", "", hours(6), "Day"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			query := Query{
+				QueryType:     QueryTypeList,
+				NodeIDs:       []int64{1020},
+				SourceIDs:     []string{"EM/Grid"},
+				Aggregation:   tc.aggregation,
+				CombiningType: tc.combiningType,
+			}
+
+			params := buildQueryParams(query, tc.timeRange)
+
+			if got := params.Get("aggregation"); got != tc.expected {
+				t.Fatalf("aggregation = %q, expected %q", got, tc.expected)
+			}
+			if tc.expected == "" && params.Has("aggregation") {
+				t.Fatalf("unexpected aggregation parameter: %q", params["aggregation"])
+			}
+		})
 	}
 }
 
